@@ -1,0 +1,73 @@
+"""Parse Claude.ai conversations.json exports (REQ-1, REQ-3a).
+
+Schema confirmed by direct inspection of both real export files:
+{uuid, name, summary, created_at, updated_at, account,
+ chat_messages: [{uuid, text, content: [{type, text, start_timestamp,
+                                          stop_timestamp, citations}],
+                   sender, created_at, updated_at, attachments, files,
+                   parent_message_uuid}]}
+"""
+
+import json
+import logging
+from pathlib import Path
+from typing import Iterator
+
+from chat_insights.sources.common import Conversation, ContentItem, Message
+
+logger = logging.getLogger(__name__)
+
+SOURCE_TYPE = "claude_ai"
+
+
+def parse_file(path: str) -> Iterator[Conversation]:
+    """Yields Conversation objects; a malformed individual conversation is
+    logged and skipped rather than aborting the whole file (REQ-1 AC)."""
+    p = Path(path)
+    with p.open("r", encoding="utf-8") as f:
+        raw = json.load(f)
+
+    if not isinstance(raw, list):
+        raise ValueError(f"{path}: expected a JSON array of conversations, got {type(raw)}")
+
+    for entry in raw:
+        try:
+            yield _parse_conversation(entry, source_file=str(p))
+        except Exception:
+            logger.exception(
+                "Failed to parse conversation %s from %s; skipping",
+                entry.get("uuid", "<unknown>"),
+                path,
+            )
+            continue
+
+
+def _parse_conversation(entry: dict, *, source_file: str) -> Conversation:
+    messages = []
+    for msg in entry.get("chat_messages", []):
+        content_items = [
+            ContentItem(
+                text=item.get("text") or "",
+                start_timestamp=item.get("start_timestamp"),
+                stop_timestamp=item.get("stop_timestamp"),
+            )
+            for item in msg.get("content", [])
+        ]
+        messages.append(
+            Message(
+                message_uuid=msg["uuid"],
+                sender=msg.get("sender", "unknown"),
+                created_at=msg.get("created_at"),
+                content_items=content_items,
+            )
+        )
+
+    return Conversation(
+        conversation_uuid=entry["uuid"],
+        conversation_name=entry.get("name") or "(untitled)",
+        source_type=SOURCE_TYPE,
+        source_file=source_file,
+        created_at=entry.get("created_at"),
+        updated_at=entry.get("updated_at"),
+        messages=messages,
+    )
