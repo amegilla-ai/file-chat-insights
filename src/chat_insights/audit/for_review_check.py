@@ -8,7 +8,7 @@ check Qwen's output on conversations it happens to also cover).
 import re
 from pathlib import Path
 
-FOR_REVIEW_PATH = Path("/home/haidij/Personal/Obsidian/Claude History Insights - FOR REVIEW.md")
+FOR_REVIEW_PATH = Path("/home/haidij/Personal/Obsidian/Claude/Claude History Insights - FOR REVIEW.md")
 
 # The file cites source conversations by name in lines like:
 # Source: "Choosing between Ollama, Llama.cpp, and vLLM" (2026-03-23), "..."
