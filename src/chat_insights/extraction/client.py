@@ -20,6 +20,32 @@ class ExtractionCallError(Exception):
     pass
 
 
+_SCHEMA_HINT = (
+    "\n\nYour reply must be a single JSON object following this JSON schema exactly:\n"
+    + json.dumps(json_schema_for_vllm())
+)
+
+
+def _trim_quotes(parsed: dict) -> dict:
+    """Cut over-long insight quotes to the 300-char schema limit at a word
+    boundary instead of failing the whole reply over one field: a prefix of
+    a verbatim span is still verbatim, and validation re-checks it."""
+    for insight in parsed.get("insights") or []:
+        quote = insight.get("quote") if isinstance(insight, dict) else None
+        if isinstance(quote, str) and len(quote) > 300:
+            insight["quote"] = quote[:300].rsplit(" ", 1)[0]
+    return parsed
+
+
+def _json_object(content: str) -> str:
+    """The outermost {...} of a reply, tolerating ```json fences or stray
+    text around it. Raises ValueError if there is none."""
+    start, end = content.find("{"), content.rfind("}")
+    if start == -1 or end < start:
+        raise ValueError(f"no JSON object in reply: {content[:200]!r}")
+    return content[start : end + 1]
+
+
 def call_extraction(
     cfg: Config,
     *,
@@ -36,7 +62,7 @@ def call_extraction(
     payload = {
         "model": cfg.model_id,
         "messages": [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": system_prompt + _SCHEMA_HINT},
             {"role": "user", "content": user_prompt},
         ],
         "temperature": 0.15,
@@ -57,10 +83,13 @@ def call_extraction(
         # running), while enable_thinking=false returns content
         # immediately with reasoning=null.
         "chat_template_kwargs": {"enable_thinking": False},
-        "response_format": {
-            "type": "json_schema",
-            "json_schema": {"name": "extraction_result", "schema": json_schema_for_vllm()},
-        },
+        # No response_format: under xgrammar json_schema decoding this model
+        # collapsed to '{"insights":[],"exclusions":[]}' on conversations it
+        # extracts from fine unconstrained (A/B on the same prompt and
+        # transcript, 2026-10-14: train itinerary, prompt-iteration session,
+        # artifact-heavy chats all 0 -> 1-2). The schema goes in the prompt
+        # instead, and the reply is validated with pydantic below; a reply
+        # that doesn't parse is retried like any other failure.
     }
 
     last_error: Exception | None = None
@@ -78,8 +107,7 @@ def call_extraction(
                     f"likely ran out of max_tokens while still reasoning. "
                     f"reasoning preview: {(message.get('reasoning') or '')[:200]!r}"
                 )
-            parsed = json.loads(content)
-            return ExtractionResult.model_validate(parsed)
+            return ExtractionResult.model_validate(_trim_quotes(json.loads(_json_object(content))))
         except (requests.RequestException, KeyError, json.JSONDecodeError, ValueError, ExtractionCallError) as exc:
             last_error = exc
             logger.warning(
@@ -91,3 +119,63 @@ def call_extraction(
     raise ExtractionCallError(
         f"Extraction call failed after {cfg.max_retries} attempts: {last_error}"
     ) from last_error
+
+
+_QUOTE_REPAIR_SYSTEM = (
+    "You are fixing a citation. Given a passage and a claim drawn from it, reply with ONE "
+    "sentence or clause copied character-for-character from the passage that best supports "
+    "the claim. Reply with only that copied text: no quotation marks, no commentary, no '...'."
+)
+_QUOTE_REPAIR_FEEDBACK = (
+    "That text does not appear in the passage exactly as written -- it joins or alters "
+    "separate parts. Copy ONE line or sentence from the passage exactly as it appears, "
+    "without combining list items."
+)
+_MAX_REPAIR_SOURCE_CHARS = 20000
+
+
+def call_quote_repair(
+    cfg: Config, *, statement: str, source_text: str, previous_attempt: str | None = None
+) -> str:
+    """Asks the model for an exact replacement quote, as plain text. Single
+    attempt; the caller verifies the result. Raises ExtractionCallError on
+    transport/parse failure.
+
+    Deliberately no response_format: with a {"quote": ...} JSON schema this
+    model answered '{"quote":"}"}' for 7 of 9 real failures, at temperature
+    0, whatever the prompt wording or schema shape -- the same passages as
+    plain text never produced it.
+
+    previous_attempt: a quote this call already returned that failed the
+    verbatim check. It is sent back as a follow-up turn saying so -- at
+    temperature 0 a bare retry just repeats the same answer, while this
+    recovered all 3 remaining real failures (each had joined list items)."""
+    payload = {
+        "model": cfg.model_id,
+        "messages": [
+            {"role": "system", "content": _QUOTE_REPAIR_SYSTEM},
+            {
+                "role": "user",
+                "content": f"<passage>\n{source_text[:_MAX_REPAIR_SOURCE_CHARS]}\n</passage>\n\n<claim>{statement}</claim>",
+            },
+        ]
+        + (
+            [
+                {"role": "assistant", "content": previous_attempt},
+                {"role": "user", "content": _QUOTE_REPAIR_FEEDBACK},
+            ]
+            if previous_attempt
+            else []
+        ),
+        "temperature": 0.0,
+        "max_tokens": 300,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    try:
+        resp = requests.post(
+            f"{cfg.vllm_base_url}/chat/completions", json=payload, timeout=cfg.request_timeout_seconds
+        )
+        resp.raise_for_status()
+        return (resp.json()["choices"][0]["message"]["content"] or "").strip()
+    except (requests.RequestException, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise ExtractionCallError(f"Quote repair call failed: {exc}") from exc

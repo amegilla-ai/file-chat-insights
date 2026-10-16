@@ -17,7 +17,7 @@ DEFAULT_DESIGN_CHATS_DIR = (
 )
 
 # REQ-22: vLLM OpenAI-compatible endpoint and model.
-DEFAULT_VLLM_BASE_URL = "http://localhost:8000/v1"
+DEFAULT_VLLM_BASE_URL = "http://localhost:8001/v1"
 DEFAULT_MODEL_ID = "Qwen/Qwen3.6-35B-A3B-FP8"
 
 # REQ-22a: concurrency default, conservative given measured ~13.77x effective
@@ -38,7 +38,10 @@ DEFAULT_MAX_TOKENS = 8000
 AUDIT_ACCEPT_THRESHOLD = 0.90
 AUDIT_RETRY_THRESHOLD = 0.70
 
-PROMPT_VERSION = "v4"  # v4: removed specific example tags/plant names ("wasabi") from
+PROMPT_VERSION = "v7"  # v7: general_knowledge kind (curiosity Q&A, filed as one-liners); unconstrained JSON output
+                        # v6: personal-value focus -- kinds (answer/idea/project/technical_note) + why_it_matters
+                        # v5: cite by [MSG n] index instead of uuid; one contiguous quote, no "..." joins
+                        # v4: removed specific example tags/plant names ("wasabi") from
                         # the topic_tags prompt/schema description per feedback_prompt_overfit
                         # memory -- specific examples bias the extractor toward those exact
                         # instances regardless of actual content
@@ -57,6 +60,10 @@ class Config:
         default_factory=lambda: _split_env_list(
             "CHAT_INSIGHTS_CONVERSATIONS_JSON", DEFAULT_CONVERSATIONS_JSON_PATHS
         )
+    )
+    # ChatGPT exports: every conversations-NNN.json found under this folder.
+    chatgpt_export_dir: str = os.environ.get(
+        "CHAT_INSIGHTS_CHATGPT_DIR", str(DATA_DIR / "chatgpt")
     )
     design_chats_dir: str = os.environ.get(
         "CHAT_INSIGHTS_DESIGN_CHATS_DIR", DEFAULT_DESIGN_CHATS_DIR

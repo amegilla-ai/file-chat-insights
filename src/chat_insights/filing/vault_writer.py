@@ -15,8 +15,14 @@ TEMPLATE_PATH = Path(__file__).resolve().parents[3] / "templates" / "insight-tem
 def citation_string(insight: dict) -> str:
     """REQ-7/18: the always-available structured citation, source_type-aware."""
     c = insight["citations"][0]
-    prefix = "claude-ai" if insight.get("source_type", "claude_ai") == "claude_ai" else "claude-ai-design"
+    prefix = {"claude_ai": "claude-ai", "chatgpt": "chatgpt"}.get(insight.get("source_type", "claude_ai"), "claude-ai-design")
     return f"{prefix}:{insight['conversation_uuid']}#{c['message_uuid']}:{c['content_index']} ({c.get('start_timestamp') or 'unknown time'})"
+
+
+def _statement_with_question(insight: dict) -> str:
+    if insight.get("question"):
+        return f"**Question:** {insight['question']}\n\n{insight['statement']}"
+    return insight["statement"]
 
 
 def render_note_content(cfg: Config, insight: dict, *, extra_tags: str = "") -> str:
@@ -24,13 +30,17 @@ def render_note_content(cfg: Config, insight: dict, *, extra_tags: str = "") -> 
     c = insight["citations"][0]
     link = render_link(cfg, insight["conversation_uuid"], c["message_uuid"], c["content_index"])
 
-    title = insight["statement"][:80].rstrip(".")
+    title = (insight.get("question") or insight["statement"])[:80].rstrip(".?")
     return (
         template.replace("{{title}}", title)
         .replace("{{date}}", datetime.now(timezone.utc).date().isoformat())
         .replace("{{extra_tags}}", extra_tags)
-        .replace("{{statement}}", insight["statement"])
-        .replace("{{context}}", f"Extracted from a conversation about: {insight['conversation_name']}.")
+        .replace("{{statement}}", _statement_with_question(insight))
+        .replace(
+            "{{context}}",
+            insight.get("why_it_matters")
+            or f"Extracted from a conversation about: {insight['conversation_name']}.",
+        )
         .replace("{{conversation_name}}", insight["conversation_name"])
         .replace("{{conversation_date}}", "")
         .replace("{{citation_string}}", citation_string(insight))
@@ -59,8 +69,11 @@ def render_legacy_note_content(cfg: Config, title: str, insights: list[dict]) ->
     ]
 
     for insight in insights:
-        lines.append(insight["statement"])
+        lines.append(_statement_with_question(insight))
         lines.append("")
+        if insight.get("why_it_matters"):
+            lines.append(f"*Why it matters:* {insight['why_it_matters']}")
+            lines.append("")
 
     lines.append("---")
     lines.append("")

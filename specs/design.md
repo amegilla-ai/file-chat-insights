@@ -256,3 +256,54 @@ file-chat-insights/
 ## 9. Verification
 
 Per the plan's verification section: synthetic-fixture unit tests (hash stability, schema validation, quote-match rejection, ledger transitions, concurrent-write safety under the lock); a real `extract --limit 5` dry run compared by hand against FOR REVIEW.md's known findings for the same conversations; `audit` over that batch; `file --dry-run` before any real write; full run ending with `status` showing all 706 conversations in `filed` or `skipped`, zero in `error`.
+
+## 10. As built (October 2026)
+
+The sections above are the original plan. This records how the pipeline actually works now, where it differs. Where the two disagree, this section is current.
+
+### Sources
+- Claude: `conversations.json` exports and `design_chats/*.json` (`sources/claude_ai.py`). Artifact content, artifact updates and `create_file` text are included in the transcript; SVG artifacts contribute only their title.
+- **ChatGPT** (`sources/chatgpt.py`): every `conversations-NNN.json` under `data/chatgpt/` (override with `CHAT_INSIGHTS_CHATGPT_DIR`). It follows the thread the user saw (from `current_node` back to the root), keeps user/assistant `text` and `multimodal_text`, and drops reasoning/thoughts. Images become `[image]`. `source_type = "chatgpt"`; citation prefix `chatgpt:`.
+
+### Stage 1 — extraction
+- Model: `vllm-qwen36` container (Qwen3.6-35B-A3B-FP8) on **port 8001**. Start and watch it as described in `watch-vllm-logs.md`. It needs about 73 GB of free GPU memory, so stop any llama-servers first.
+- Prompt `v7` aims for personal value. Each insight has a **kind**:
+  - `answer`: answers a question the user asked; carries `question`.
+  - `idea` and `project`: explorations and decisions.
+  - `technical_note` and `general_knowledge`: filed as one-liners.
+  - Every row also has `why_it_matters`.
+- **Unconstrained JSON**: the schema is written into the prompt and the output is validated with pydantic, with retries. xgrammar `response_format` gave empty or degenerate output, which was verified with A/B runs.
+- `quote` is a pointer: one short sentence, verbatim after normalisation (whitespace, markdown, quote characters, PDF hyphenation), at least 4 words (`MIN_QUOTE_WORDS`). If the quote fails, there are up to 2 plain-text **quote-repair** calls, the second with feedback on what failed. Repaired rows are flagged `quote_repaired`.
+- `extract --force` archives the old logs and resets the ledger for reprocessing.
+
+### Stage 2 — audit (bounded review)
+- Claude reviews **every** insight, not a sample, from the statement, the quote and the cited passage only. It **never reads whole conversations**, because that would defeat the point of using the local model.
+- Verdicts are recorded per insight. Then `audit finish --run-id R --drop-failed` advances every conversation and holds back only the failed items, which filing skips.
+- Common reasons for failing an item: wrong or invented commands, flags and APIs; outdated claims; facts that are wrong for this hardware (GB10 is Blackwell sm_121 with a single GPU); duplicates; one-offs (lyrics, letters, fare checks); content-free items.
+- Batch results so far: Claude batches about 7% failed; ChatGPT batch 143 of 761 failed (19%).
+
+### Stage 3 — filing
+- `file prepare` lists candidates. `file decide <id> <action>` records decisions, append-only, in `data/filing_decisions.jsonl`; for bulk work, Claude writes them with `record_decision`. `file execute --dry-run` shows the plan, and `file execute` writes after the user approves.
+- Actions:
+  - `create`: a note in `--destination`.
+  - `archive`: the insight is kept as a one-liner on `Chat Insights - Archive.md` (vault root) instead of getting its own note. Use it for generic how-tos, one-off script bug fixes, and vague or dated answers.
+  - `skip_duplicate` and `merge_into_existing`.
+- **One-liners**, appended with an `<!-- ins_id -->` marker so they are never added twice:
+  - `technical_note` goes to `AI-ML/Technical Insights.md`.
+  - `general_knowledge` goes to `Haidi-Brain/7 ME General Knowledge/General Knowledge.md`.
+- Notes are grouped one per (destination, conversation), use the legacy frontmatter (title/updated/created), and are titled from the question. A slug collision gets a `-<uuid6>` suffix.
+- **`Chat Insights` subfolders**: folders with many insight notes keep them in `<folder>/Chat Insights/`. `execute_filing` files into that subfolder whenever it exists. In October 2026, 573 notes in 21 folders with 10 or more insight notes were moved there; `filing_log`, `Claude/index/INDEX.md` and the Filed Pages list were updated to match.
+- After each write: one INDEX row per new note in `Claude/index/INDEX.md`, the STATUS line updated, and **`Chat Insights - Filed Pages.md`** (vault root) regenerated from `filing_log`. Nothing new goes into `Claude/` apart from the INDEX and STATUS updates.
+
+### Batch workflow (what to do next time)
+1. Put new exports in `data/` (ChatGPT under `data/chatgpt/`).
+2. `docker start vllm-qwen36`, then `chat-insights extract`.
+3. Claude reviews every insight (bounded) and records verdicts, then runs `audit finish --drop-failed` for each run.
+4. `file prepare`. Claude assigns destinations (existing folders where possible) and splits keep from `archive`.
+5. `file execute --dry-run`, show the user, and run `file execute` only after approval.
+6. `docker stop vllm-qwen36`.
+
+### State (end of the October 2026 session)
+- Ledger: 882 conversations `filed`, 259 `audited_pass` (nothing left pending for them; earlier batches whose remaining items were failed or already filed).
+- 662 distinct vault paths in `filing_log`.
+- No automated tests exist yet (§9 is still a plan); changes were verified with dry runs and by checking that every filed path exists.

@@ -28,7 +28,7 @@ class Message:
 class Conversation:
     conversation_uuid: str
     conversation_name: str
-    source_type: str  # "claude_ai" | "claude_ai_design_chat"
+    source_type: str  # "claude_ai" | "claude_ai_design_chat" | "chatgpt"
     source_file: str
     created_at: str | None
     updated_at: str | None

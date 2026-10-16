@@ -42,12 +42,36 @@ def parse_file(path: str) -> Iterator[Conversation]:
             continue
 
 
+def _item_text(item: dict) -> str:
+    """Text of one content block. Claude often writes its substantive answer
+    into an artifact or a created file (a tool_use block with no `text`);
+    reading only `text` dropped ~1.6M chars across 64 conversations. One
+    ContentItem per block either way, so content_index citations are
+    unchanged."""
+    if item.get("type") != "tool_use":
+        return item.get("text") or ""
+    inp = item.get("input") or {}
+    name = item.get("name")
+    if name == "artifacts":
+        label = inp.get("title") or inp.get("id") or "untitled"
+        if inp.get("type") == "image/svg+xml":
+            return f"[Artifact: {label} (SVG image)]"
+        if inp.get("content"):
+            return f"[Artifact: {label}]\n{inp['content']}"
+        if inp.get("new_str"):
+            return f"[Artifact update: {label}]\n{inp['new_str']}"
+    if name == "create_file" and inp.get("file_text"):
+        label = inp.get("path") or inp.get("description") or "file"
+        return f"[File: {label}]\n{inp['file_text']}"
+    return ""
+
+
 def _parse_conversation(entry: dict, *, source_file: str) -> Conversation:
     messages = []
     for msg in entry.get("chat_messages", []):
         content_items = [
             ContentItem(
-                text=item.get("text") or "",
+                text=_item_text(item),
                 start_timestamp=item.get("start_timestamp"),
                 stop_timestamp=item.get("stop_timestamp"),
             )

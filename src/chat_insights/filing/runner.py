@@ -24,6 +24,8 @@ from pathlib import Path
 from chat_insights.config import Config
 from chat_insights.filing.dedup import find_duplicate_candidates, find_vault_match_candidates
 from chat_insights.filing.index_update import add_index_row, update_status_line
+from chat_insights.filing.filed_pages import write_filed_pages
+from chat_insights.filing.one_liners import file_one_liners, is_one_liner
 from chat_insights.filing.render import render_and_save
 from chat_insights.filing.vault_writer import (
     render_legacy_note_content,
@@ -35,6 +37,7 @@ from chat_insights.ledger import STATUS_AUDITED_PASS, STATUS_FILED, Ledger
 from chat_insights.log_io import append_jsonl, read_jsonl
 
 VAULT_ROOT = Path("/home/haidij/Personal/Obsidian")
+INSIGHTS_SUBFOLDER = "Chat Insights"
 
 
 @dataclass
@@ -66,6 +69,9 @@ class FilingCandidate:
     conversation_name: str
     statement: str
     topic_tags: list[str]
+    insight_kind: str | None = None
+    question: str | None = None
+    why_it_matters: str | None = None
     duplicate_candidates: list[DuplicateCandidateInfo] = field(default_factory=list)
     vault_match_candidates: list[VaultMatchInfo] = field(default_factory=list)
 
@@ -77,11 +83,17 @@ def _load_audited_pass_insights(cfg: Config, ledger: Ledger) -> list[dict]:
         (STATUS_AUDITED_PASS,),
     )
     ok_uuids = {r["conversation_uuid"] for r in cur.fetchall()}
+    # An insight that failed review is never filed, whatever its
+    # conversation's status (see audit finish --drop-failed).
+    cur.execute("SELECT item_id FROM audit_samples WHERE verdict = 'fail'")
+    rejected = {r["item_id"] for r in cur.fetchall()}
 
     insights = [
         row
         for row in read_jsonl(cfg.extraction_log_path)
-        if row["kind"] == "insight" and row["conversation_uuid"] in ok_uuids
+        if row["kind"] == "insight"
+        and row["conversation_uuid"] in ok_uuids
+        and row["insight_id"] not in rejected
     ]
     return insights
 
@@ -92,7 +104,7 @@ def gather_filing_candidates(cfg: Config, ledger: Ledger) -> list[FilingCandidat
     decision -- both are candidates for the reasoning step to judge. See
     module docstring and dedup.py's docstring for why this isn't a
     similarity-threshold decision."""
-    insights = _load_audited_pass_insights(cfg, ledger)
+    insights = [i for i in _load_audited_pass_insights(cfg, ledger) if not is_one_liner(i)]
     insights_by_id = {i["insight_id"]: i for i in insights}
 
     dup_candidates = find_duplicate_candidates(insights)
@@ -116,6 +128,9 @@ def gather_filing_candidates(cfg: Config, ledger: Ledger) -> list[FilingCandidat
                 conversation_name=insight["conversation_name"],
                 statement=insight["statement"],
                 topic_tags=insight.get("topic_tags", []),
+                insight_kind=insight.get("insight_kind"),
+                question=insight.get("question"),
+                why_it_matters=insight.get("why_it_matters"),
                 duplicate_candidates=dup_map.get(insight["insight_id"], []),
                 vault_match_candidates=[
                     VaultMatchInfo(m.file_path, m.prefilter_score, m.matched_heading, m.file_excerpt)
@@ -137,7 +152,7 @@ class FilingDecision:
     destination: str  # vault-relative folder, no filename
     frontmatter_style: str  # "legacy" | "claude"
     reasoning: str
-    action: str = "create"  # "create" | "skip_duplicate" | "merge_into_existing"
+    action: str = "create"  # "create" | "skip_duplicate" | "merge_into_existing" | "archive"
     merge_target: str | None = None  # vault-relative existing file path, if action == merge_into_existing
 
 
@@ -160,6 +175,11 @@ def load_decisions(cfg: Config) -> dict[str, FilingDecision]:
     return decisions
 
 
+def archived_ids(decisions: dict[str, FilingDecision]) -> frozenset[str]:
+    """Insights decided as not worth a note; they go to the archive page."""
+    return frozenset(i for i, d in decisions.items() if d.action == "archive")
+
+
 def _group_key(decision: FilingDecision, conversation_uuid: str) -> tuple:
     """Insights bound for the same destination AND the same source
     conversation are combined into one note (matching the vault's own
@@ -173,9 +193,24 @@ def execute_filing(cfg: Config, ledger: Ledger) -> list[str]:
     record_decision AND the resulting plan has been reviewed/approved
     (the CLI's --dry-run shows exactly what would be written). Applies
     decisions only -- makes no destination choices of its own."""
-    insights = {i["insight_id"]: i for i in _load_audited_pass_insights(cfg, ledger)}
+    all_insights = _load_audited_pass_insights(cfg, ledger)
+    insights = {i["insight_id"]: i for i in all_insights if not is_one_liner(i)}
     decisions = load_decisions(cfg)
+    archived = archived_ids(decisions)
     written = []
+
+    # One-liners (and archived insights) first: they need audited_pass
+    # status, which the grouped notes below flip to filed.
+    one_liners = file_one_liners(cfg, ledger, VAULT_ROOT, all_insights, archived)
+    written.extend(one_liners)
+    if one_liners:
+        for conversation_uuid in {i["conversation_uuid"] for items in one_liners.values() for i in items}:
+            if all(
+                is_one_liner(i) or i["insight_id"] in archived
+                for i in all_insights
+                if i["conversation_uuid"] == conversation_uuid
+            ):
+                ledger.set_status(conversation_uuid, STATUS_FILED)
 
     create_decisions = [
         d for insight_id, d in decisions.items() if d.action == "create" and insight_id in insights
@@ -202,7 +237,16 @@ def execute_filing(cfg: Config, ledger: Ledger) -> list[str]:
 
         slug = conversation_name[:60].lower().replace(" ", "-").replace("/", "-")
         slug = "".join(c for c in slug if c.isalnum() or c == "-")
-        relative_path = f"{destination.rstrip('/')}/{slug}.md"
+        # Busy folders keep their chat-insight notes in a "Chat Insights"
+        # subfolder; file into it when it exists.
+        destination = destination.rstrip("/")
+        if (VAULT_ROOT / destination / INSIGHTS_SUBFOLDER).is_dir():
+            destination = f"{destination}/{INSIGHTS_SUBFOLDER}"
+        relative_path = f"{destination}/{slug}.md"
+        # Two conversations can share a title ("Unclear conversation start");
+        # disambiguate rather than let write_note refuse midway through a run.
+        if (VAULT_ROOT / relative_path).exists():
+            relative_path = f"{destination}/{slug}-{conversation_uuid[:6]}.md"
 
         write_note(VAULT_ROOT, relative_path, content)
         summary = (
@@ -224,5 +268,6 @@ def execute_filing(cfg: Config, ledger: Ledger) -> list[str]:
 
     if written:
         update_status_line(f"{len(written)} note(s) filed from chat history synthesis")
+        write_filed_pages(ledger, VAULT_ROOT)
 
     return written

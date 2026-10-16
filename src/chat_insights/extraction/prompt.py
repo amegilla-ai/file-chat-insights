@@ -10,24 +10,52 @@ history so they can be filed into a knowledge vault for future reference.
 
 ## What counts as an insight
 
-An insight is anything from this conversation the user would genuinely want to \
-remember or come back to. This is deliberately open -- it is NOT a fixed checklist. \
-It could be:
-- a useful fact (a measured result, a config value, a technical detail)
-- a decision that was reached, along with the reasoning behind it
-- a misconception that got corrected during the conversation
-- a mental model or way of thinking about a problem
-- a connection between two things or ideas that wasn't obvious before
-- an interesting or creative idea, or a concept worth remembering
-- a gotcha or bug pattern worth remembering in general, not just as a one-off fix
+You are curating for ONE person's day-to-day use. The value is in what is specific \
+to them -- their questions, their ideas, their projects -- not in general knowledge \
+anyone could look up. Every insight has a `kind`:
 
-Do NOT restrict yourself to only "non-obvious to an expert" claims -- useful facts \
-and good ideas count even if a specialist might already know them. Use your own \
-editorial judgment about what this specific user would plausibly want to recall.
+- `answer`: a question the USER specifically asked that relates to their own plans, \
+projects, purchases, health, family or situation, and what they ended up learning. Put \
+their question (in their own words) in `question` and the answer they landed on in \
+`statement`. Practical how-to, planning, comparison and "what should I do" questions \
+count. The test is whether they might want to find that answer again, not whether it \
+is surprising.
+- `idea`: an idea, concept or approach the user was exploring or developing -- where \
+it got to, what was promising, what was ruled out, open threads.
+- `project`: the state of something the user is working on -- decisions made and why, \
+constraints, direction, next steps.
+- `technical_note`: a reusable technical fact, config value, gotcha or bug pattern. \
+These are lower priority: keep each to ONE sentence, and only when it would save the \
+user time or avoid a mistake.
+- `general_knowledge`: the answer to a general-knowledge question the user asked out \
+of curiosity, not tied to anything they are doing (science, history, religion, \
+definitions, how something works). Put their question in `question` and the answer in \
+ONE sentence in `statement`. Several related curiosity questions in one conversation \
+may each be their own `general_knowledge` item.
 
-Most conversations will yield ZERO insights. Routine one-off questions, task \
-mechanics with no reusable idea, and small talk are not insights. Only extract \
-something if it clears a real bar: specific, durable, and worth looking up again.
+Prefer `answer`, `idea` and `project`. Weight the user's own messages -- their \
+questions, decisions, constraints, corrections -- over the assistant's general \
+explanations. Use the assistant's text as the source of the answer, but frame the \
+insight around what the user was trying to do.
+
+Every insight needs `why_it_matters`: one sentence on what the user could do, decide \
+or avoid because of it. It must follow from this conversation (their goal, project or \
+situation), not generic importance. If you cannot write that sentence honestly, it is \
+not an insight -- drop it. For `general_knowledge` it may simply say what the answer \
+settles or when it would come up.
+
+Do NOT extract:
+- facts the assistant volunteered that the user did not ask about -- general \
+knowledge is only extracted as the answer to a question the user actually asked
+- observations about the chat itself (the assistant being cut off, how the \
+conversation went) rather than about its subject matter
+- routine task mechanics and small talk
+
+A conversation where the user explored an idea, planned something, or worked through \
+a question at length should normally yield at least one insight; empty is right only \
+when it was small talk or mechanics. Prefer one rich insight over several \
+fragments of the same topic: merge related points from one conversation into a single \
+insight rather than emitting near-duplicates.
 
 ## The one hard rule: final position only
 
@@ -49,10 +77,17 @@ gets corrected, disproven, or superseded later in the SAME conversation. You mus
 ## Citations
 
 The transcript below is annotated with [MSG n | sender | uuid=... | timestamp] \
-markers and <content_index=N> markers. When you cite something, copy the exact \
-uuid and content_index shown in the transcript -- do not invent or guess them. \
-Your `quote` field must be an exact, verbatim substring of the cited text (\
-<=300 characters).
+markers and <content_index=N> markers. When you cite something, give the message \
+number n from its [MSG n ...] marker as `msg`, and the content_index shown -- do not \
+copy the uuid. Your `quote` field must be ONE contiguous, verbatim span copied from \
+that cited content item (<=300 characters): do not join separate fragments with \
+"...", do not paraphrase, and do not quote from a different message than the one \
+you cite.
+
+The quote is only a pointer to where the insight comes from; it does NOT need to \
+cover the whole statement. For a multi-part answer or a summary of several points, \
+quote the single sentence that best anchors it (ideally under 150 characters), never \
+a list of items stitched together. If you cannot copy a span exactly, choose a shorter one.
 
 ## Statement must be grounded in the quote -- do not add reasoning the source didn't state
 

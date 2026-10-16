@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 from chat_insights.config import Config
 from chat_insights.ledger import STATUS_PENDING, Ledger, content_hash
-from chat_insights.sources import claude_ai, claude_ai_design
+from chat_insights.sources import chatgpt, claude_ai, claude_ai_design
 from chat_insights.sources.common import Conversation
 
 logger = logging.getLogger(__name__)
@@ -26,6 +26,8 @@ def _iter_all_conversations(cfg: Config):
     for path in cfg.conversations_json_paths:
         yield from claude_ai.parse_file(path)
     yield from claude_ai_design.parse_dir(cfg.design_chats_dir)
+    for path in chatgpt.find_export_files(cfg.chatgpt_export_dir):
+        yield from chatgpt.parse_file(path)
 
 
 def ingest(cfg: Config, ledger: Ledger) -> IngestReport:

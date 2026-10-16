@@ -156,7 +156,9 @@ def compute_batch_outcome(cfg: Config, ledger: Ledger, *, run_id: str) -> BatchO
     return BatchOutcome(pass_rate, total, passed, failed, outcome, failing_uuids)
 
 
-def apply_batch_outcome(ledger: Ledger, *, run_id: str, outcome: BatchOutcome) -> None:
+def apply_batch_outcome(
+    ledger: Ledger, *, run_id: str, outcome: BatchOutcome, drop_failed: bool = False
+) -> None:
     """Marks conversations audited_pass/audited_fail per the batch outcome.
 
     Design correction (found via a real run): "escalate" used to mean
@@ -173,6 +175,11 @@ def apply_batch_outcome(ledger: Ledger, *, run_id: str, outcome: BatchOutcome) -
       - failing sampled conversations -> audited_fail on escalate
         (needs a human look, not another silent automatic attempt) or
         reset to pending on targeted_retry (safe to just try again)
+
+    drop_failed: for a full item-by-item review. Every conversation
+    advances to audited_pass and only the failed items are held back
+    (filing skips any insight with a fail verdict), instead of
+    re-extracting a whole conversation over one bad item.
     """
     from chat_insights.ledger import STATUS_AUDITED_FAIL, STATUS_AUDITED_PASS, STATUS_PENDING
 
@@ -183,7 +190,7 @@ def apply_batch_outcome(ledger: Ledger, *, run_id: str, outcome: BatchOutcome) -
     sampled_uuids = {r["conversation_uuid"] for r in cur.fetchall()}
 
     for convo_uuid in sampled_uuids:
-        if convo_uuid in outcome.failing_conversation_uuids:
+        if convo_uuid in outcome.failing_conversation_uuids and not drop_failed:
             if outcome.outcome == "targeted_retry":
                 ledger.set_status(convo_uuid, STATUS_PENDING)
             else:

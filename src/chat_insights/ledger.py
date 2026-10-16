@@ -225,6 +225,18 @@ class Ledger:
         cur.execute(sql, params)
         return cur.fetchall()
 
+    def reset_for_reprocessing(self) -> int:
+        """`extract --force`: send every not-yet-filed conversation back to
+        pending. Filed ones are left alone so notes already in the vault
+        are not duplicated."""
+        cur = self._conn.cursor()
+        cur.execute(
+            "UPDATE conversation_state SET status = ? WHERE status NOT IN (?, ?)",
+            (STATUS_PENDING, STATUS_PENDING, STATUS_FILED),
+        )
+        self._conn.commit()
+        return cur.rowcount
+
     def status_counts(self) -> dict[str, int]:
         cur = self._conn.cursor()
         cur.execute("SELECT status, COUNT(*) as n FROM conversation_state GROUP BY status")

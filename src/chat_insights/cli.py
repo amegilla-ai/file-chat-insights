@@ -47,7 +47,13 @@ def _cmd_audit_prepare(args, cfg):
         row = p.item.row
         print(f"--- {p.audit_id} [{p.item.item_kind}] conversation={p.item.conversation_uuid} ---")
         if p.item.item_kind == "insight":
+            if row.get("insight_kind"):
+                print("kind:", row["insight_kind"])
+            if row.get("question"):
+                print("question:", row["question"])
             print("statement:", row["statement"])
+            if row.get("why_it_matters"):
+                print("why_it_matters (check it follows from the conversation):", row["why_it_matters"])
             print("quote:", row["quote"])
         else:
             print("claim:", row["claim"])
@@ -105,7 +111,10 @@ def _cmd_audit_finish(args, cfg):
         f"Batch outcome: {outcome.outcome} "
         f"(pass_rate={outcome.pass_rate:.0%}, {outcome.passed}/{outcome.total})"
     )
-    if outcome.outcome == "escalate":
+    if args.drop_failed:
+        apply_batch_outcome(ledger, run_id=args.run_id, outcome=outcome, drop_failed=True)
+        print(f"Every conversation advanced; {outcome.failed} rejected item(s) will not be filed.")
+    elif outcome.outcome == "escalate":
         print("Escalating to user -- no conversations advanced. Review failures before retrying.")
     else:
         apply_batch_outcome(ledger, run_id=args.run_id, outcome=outcome)
@@ -132,7 +141,13 @@ def _cmd_file_prepare(args, cfg):
     print(f"{len(candidates)} insight(s) awaiting a filing decision.\n")
     for c in candidates:
         print(f"--- {c.insight_id} <- {c.conversation_name!r} ---")
+        if c.insight_kind:
+            print(f"  kind: {c.insight_kind}")
+        if c.question:
+            print(f"  question: {c.question}")
         print(f"  statement: {c.statement}")
+        if c.why_it_matters:
+            print(f"  why it matters: {c.why_it_matters}")
         print(f"  topic_tags: {c.topic_tags}")
         if c.duplicate_candidates:
             print("  possible duplicates in this batch (verify, don't assume):")
@@ -174,15 +189,31 @@ def _cmd_file_execute(args, cfg):
     decisions) and requires --dry-run to be absent to actually write --
     real writes only happen after the operator has reviewed decisions
     recorded via `file decide`."""
-    from chat_insights.filing.runner import execute_filing, load_decisions
+    from chat_insights.filing.one_liners import pending_one_liners
+    from chat_insights.filing.runner import (
+        VAULT_ROOT,
+        _load_audited_pass_insights,
+        archived_ids,
+        execute_filing,
+        load_decisions,
+    )
 
     ledger = Ledger(cfg.state_db_path)
     decisions = load_decisions(cfg)
+    one_liners = pending_one_liners(
+        VAULT_ROOT, _load_audited_pass_insights(cfg, ledger), archived_ids(decisions)
+    )
 
-    if not decisions:
+    if not decisions and not one_liners:
         print("No decisions recorded yet -- run `file prepare` then `file decide` first.")
         ledger.close()
         return
+
+    for page, items in one_liners.items():
+        print(f"{len(items)} one-liner(s) to append to {page}:\n")
+        for i in items:
+            print(f"  - {i['statement']}")
+        print()
 
     print(f"{len(decisions)} decision(s) recorded:\n")
     for d in decisions.values():
@@ -238,6 +269,11 @@ def main(argv=None):
 
     p_audit_finish = audit_sub.add_parser("finish", help="Compute and apply batch outcome")
     p_audit_finish.add_argument("--run-id", required=True)
+    p_audit_finish.add_argument(
+        "--drop-failed",
+        action="store_true",
+        help="Full item-by-item review: advance every conversation, never file rejected items",
+    )
     p_audit_finish.set_defaults(func=_cmd_audit_finish)
 
     p_file = sub.add_parser("file", help="Stage 3 filing commands")
@@ -248,7 +284,7 @@ def main(argv=None):
 
     p_file_decide = file_sub.add_parser("decide", help="Record a destination decision for one insight")
     p_file_decide.add_argument("insight_id")
-    p_file_decide.add_argument("action", choices=["create", "skip_duplicate", "merge_into_existing"])
+    p_file_decide.add_argument("action", choices=["create", "skip_duplicate", "merge_into_existing", "archive"])
     p_file_decide.add_argument("--destination", default=None, help="Vault-relative folder (required for create)")
     p_file_decide.add_argument("--frontmatter-style", choices=["legacy", "claude"], default="legacy")
     p_file_decide.add_argument("--reasoning", required=True, help="Why this destination/action -- required, not optional")
